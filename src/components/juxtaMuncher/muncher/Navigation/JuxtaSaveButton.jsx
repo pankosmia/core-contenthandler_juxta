@@ -1,58 +1,23 @@
 import { IconButton } from "@mui/material";
 import SaveIcon from "@mui/icons-material/Save";
-import md5sum from "md5";
-import { postJson } from "pankosmia-lib/http";
-import { doI18n } from "pankosmia-lib/i18n";
-import { enqueueSnackbar } from "notistack";
-import { i18nContext as I18nContext } from "pankosmia-rcl";
 
-function JuxtaSaveButton({
-  metadata,
-  bcvRef,
-  modified,
-  setModified,
-  md5sumScriptureJson,
-  setMd5sumScriptureJson,
-  sentences,
-  curIndex,
-  i18nRef,
-}) {
-  const handleSaveJson = async (debugBool) => {
-    const s = [...sentences];
-    s[0].chunks
-      .filter(({ source }) => source[0])
-      .forEach(({ source }) => {
-        source.filter((e) => e);
-      });
-    const payload = { payload: JSON.stringify(s, null, 2) };
-    const response = await postJson(
-      `/api/burrito/ingredient/raw/${metadata.local_path}?ipath=${bcvRef.current.bookCode}.json`,
-      JSON.stringify(payload),
-      debugBool,
-    );
-    if (response.ok) {
-      enqueueSnackbar(
-        `${doI18n("pages:core-contenthandler_juxta:saved", i18nRef.current)}`,
-        { variant: "success" },
-      );
-      setMd5sumScriptureJson(md5sum(JSON.stringify(sentences[curIndex])));
-    } else {
-      enqueueSnackbar(
-        `${doI18n("pages:core-local-workspace:save_error", i18nRef.current)}:. ${response.error.reason} ${response.status}`,
-        { variant: "error" },
-      );
-    }
-  };
+/**
+ * Presentational save button.
+ * Usable inside the editor or anywhere in a consumer app:
+ *   <JuxtaSaveButton onClick={() => editorRef.current?.save()} disabled={!modified} />
+ */
+function JuxtaSaveButton({ onClick, disabled = false, ...props }) {
   return (
     <IconButton
-      variant="contained"
       onClick={() => {
-        handleSaveJson().then();
+        onClick?.();
       }}
-      disabled={modified || !metadata.local_path.startsWith("_local_/_local_")}
+      disabled={disabled}
+      {...props}
     >
-      <SaveIcon size="large" />
+      <SaveIcon />
     </IconButton>
   );
 }
+
 export default JuxtaSaveButton;
