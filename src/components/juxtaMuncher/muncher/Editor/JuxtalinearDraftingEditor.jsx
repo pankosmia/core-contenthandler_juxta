@@ -1,25 +1,58 @@
-import { useEffect, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { getJson } from "pankosmia-lib/http";
 import { Box, Typography } from "@mui/material";
 import md5sum from "md5";
 import JuxtaEditorTools from "../Navigation/JuxtaEditorTools";
 import JuxtaEditable from "./EditorTools/JuxtaEditable";
+import saveJuxtaSentences from "./saveJuxtaSentences";
 import { enqueueSnackbar } from "notistack";
 import { doI18n } from "pankosmia-lib/i18n";
-function JuxtaDraftingEditor({
-  metadata,
-  modified,
-  setModified,
-  navigation,
-  bcvRef,
-  debugRef,
-  i18nRef,
-  currentProjectRef,
-  navigationEnable = true,
-}) {
+
+// Only local projects can be written to
+const isLocalProject = (localPath) =>
+  !!localPath && localPath.startsWith("_local_/_local_");
+
+/**
+ * Ref API (optional):
+ *   ref.current.save()         -> Promise<boolean>
+ *   ref.current.getSentences() -> current sentences of the loaded book
+ *   ref.current.isModified()   -> boolean (current sentence differs from saved)
+ *   ref.current.canSave()      -> boolean (project is writable)
+ *
+ * Optional props:
+ *   showSaveButton   (default true)  render the built-in save button
+ *   onModifiedChange (bool) => void  called when the saved/modified state flips
+ *   setModified      (bool) => void  kept for backward compatibility, same as onModifiedChange
+ */
+const JuxtaDraftingEditor = forwardRef(function JuxtaDraftingEditor(
+  {
+    metadata,
+    setModified,
+    navigation,
+    bcvRef,
+    debugRef,
+    i18nRef,
+    currentProjectRef,
+    navigationEnable = true,
+    showSaveButton = true,
+    onModifiedChange,
+  },
+  ref,
+) {
   const { currentBookCode, curIndex, setCurIndex, sentences, setSentences } =
     navigation;
-  const [md5sumScriptureJson, setMd5sumScriptureJson] = useState([]);
+
+  // Hash of the current sentence as saved, tagged with its index
+  // (avoids a "modified" flash while curIndex changes)
+  const [savedHash, setSavedHash] = useState({ index: null, hash: null });
   const [ingredient, setIngredient] = useState(null);
 
   const [fileName, setFileName] = useState("");
@@ -30,6 +63,55 @@ function JuxtaDraftingEditor({
       ? metadata.script_direction.toLowerCase()
       : undefined,
   );
+
+  // Where the loaded sentences come from (used for saving)
+  const loadedSourceRef = useRef(null);
+  // Always the latest values, so save() never uses a stale closure
+  const sentencesRef = useRef(sentences);
+  sentencesRef.current = sentences;
+  const curIndexRef = useRef(curIndex);
+  curIndexRef.current = curIndex;
+  const savingRef = useRef(false);
+  const editorContainerRef = useRef(null);
+
+  const canSave = isLocalProject(metadata?.local_path);
+
+  const isModified = useMemo(() => {
+    if (savedHash.index !== curIndex || !sentences[curIndex]) return false;
+    return md5sum(JSON.stringify(sentences[curIndex])) !== savedHash.hash;
+  }, [sentences, curIndex, savedHash]);
+  const isModifiedRef = useRef(isModified);
+  isModifiedRef.current = isModified;
+
+  // Keep the latest callbacks without re-running effects
+  const setModifiedRef = useRef(setModified);
+  setModifiedRef.current = setModified;
+  const onModifiedChangeRef = useRef(onModifiedChange);
+  onModifiedChangeRef.current = onModifiedChange;
+
+  // Notify the consumer when the saved/modified state flips
+  useEffect(() => {
+    setModifiedRef.current?.(isModified);
+    onModifiedChangeRef.current?.(isModified);
+  }, [isModified]);
+
+  // Set up 'are you sure you want to leave page' for Electron
+  useEffect(() => {
+    if (window.electronAPI) {
+      window.electronAPI.setCanClose(!isModified);
+    }
+  }, [isModified]);
+
+  // On unmount: nothing left to protect
+  useEffect(
+    () => () => {
+      window.electronAPI?.setCanClose(true);
+      setModifiedRef.current?.(false);
+      onModifiedChangeRef.current?.(false);
+    },
+    [],
+  );
+
   const remakeSentences = (stcs) =>
     stcs.map((stc) => {
       const counts = {};
@@ -51,11 +133,17 @@ function JuxtaDraftingEditor({
       };
     });
 
+  // New current sentence: it becomes the reference for "modified"
   useEffect(() => {
-    if (sentences.length > 0) {
-      setMd5sumScriptureJson(md5sum(JSON.stringify(sentences[curIndex])));
+    if (sentences[curIndex]) {
+      setSavedHash({
+        index: curIndex,
+        hash: md5sum(JSON.stringify(sentences[curIndex])),
+      });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curIndex]);
+
   const setGlobalItemArrays = (index, itemArr) => {
     setItemArrays((prev) => {
       const next = [...prev];
@@ -71,11 +159,13 @@ function JuxtaDraftingEditor({
       return next;
     });
   };
+
   useEffect(() => {
-    if (sentences.length) {
+    if (sentences.length && sentences[curIndex]) {
       setGlobalItemArrays(curIndex, getItems());
     }
   }, [sentences, curIndex]);
+
   const getItems = () => getItemsFrom(sentences, curIndex);
   const getItemsFrom = (stcs, index) =>
     stcs[index].chunks
@@ -88,6 +178,7 @@ function JuxtaDraftingEditor({
         gloss,
       }))
       .filter((c) => c.chunk.length);
+
   useEffect(() => {
     if (!ingredient) return;
 
@@ -98,57 +189,142 @@ function JuxtaDraftingEditor({
       setCurIndex(0);
       setSentences(sentencesInit);
       setOriginText(stcs.map((s) => s.sourceString));
-      setItemArrays([getItemsFrom(stcs, 0)]);
-      setMd5sumScriptureJson(md5sum(JSON.stringify(sentencesInit[curIndex])));
+      setItemArrays(stcs.length ? [getItemsFrom(stcs, 0)] : []);
+      setSavedHash(
+        sentencesInit[0]
+          ? { index: 0, hash: md5sum(JSON.stringify(sentencesInit[0])) }
+          : { index: null, hash: null },
+      );
     };
 
     openJsonHandler();
   }, [ingredient]);
+
   const sbScriptDir = metadata?.script_direction
     ? metadata.script_direction.toLowerCase()
     : undefined;
   const sbScriptDirSet = sbScriptDir === "ltr" || sbScriptDir === "rtl";
 
-  // Set up 'are you sure you want to leave page' for Electron
-  useEffect(() => {
-    const isElectron = !!window.electronAPI;
-    if (isElectron) {
-      window.electronAPI.setCanClose(!modified);
-    }
-  }, [modified]);
-
   // Get whole book content
   useEffect(() => {
+    if (!currentBookCode) return;
+    let cancelled = false;
+
     const getAllData = async () => {
-      if (currentBookCode) {
-        setCurIndex(0);
-        const ingredientLink = `/api/burrito/ingredient/raw/${metadata.local_path}?ipath=${currentBookCode}.json`;
-        let response = await getJson(ingredientLink, debugRef.current);
-        if (response.ok) {
-          setIngredient(response.json);
-        } else {
-          enqueueSnackbar(
-            `${doI18n("pages:core-contenthandler_juxta:error", i18nRef.current)}: ${response.error.reason}`,
-            { variant: "error" },
-          );
-          setIngredient([]);
-        }
+      setCurIndex(0);
+      const ingredientLink = `/api/burrito/ingredient/raw/${metadata.local_path}?ipath=${currentBookCode}.json`;
+      const response = await getJson(ingredientLink, debugRef.current);
+      // The user navigated to another book while this one was loading
+      if (cancelled) return;
+      if (response.ok) {
+        loadedSourceRef.current = {
+          localPath: metadata.local_path,
+          bookCode: currentBookCode,
+        };
+        setIngredient(response.json);
+      } else {
+        // Nothing valid loaded: never let a save overwrite the file with []
+        loadedSourceRef.current = null;
+        enqueueSnackbar(
+          `${doI18n("pages:core-contenthandler_juxta:error", i18nRef.current)}: ${response.error?.reason}`,
+          { variant: "error" },
+        );
+        setIngredient([]);
       }
     };
+
     getAllData();
+    return () => {
+      cancelled = true;
+    };
   }, [currentBookCode]);
+
+  // Make sure the edit being typed has reached the sentences before reading them
+  const flushPendingEdits = useCallback(async () => {
+    const active = document.activeElement;
+    if (active && editorContainerRef.current?.contains(active)) {
+      active.blur();
+    }
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => setTimeout(resolve, 0)),
+    );
+  }, []);
+
+  const save = useCallback(async () => {
+    if (savingRef.current) return false;
+    savingRef.current = true;
+    try {
+      await flushPendingEdits();
+
+      const source = loadedSourceRef.current;
+      const stcs = sentencesRef.current;
+      const index = curIndexRef.current;
+      if (!source || !isLocalProject(source.localPath) || !stcs.length) {
+        return false;
+      }
+
+      const response = await saveJuxtaSentences({
+        localPath: source.localPath,
+        bookCode: source.bookCode,
+        sentences: stcs,
+        debug: debugRef.current,
+      });
+
+      if (response.ok) {
+        enqueueSnackbar(
+          `${doI18n("pages:core-contenthandler_juxta:saved", i18nRef.current)}`,
+          { variant: "success" },
+        );
+        // Only mark as saved if the same book and sentence are still current
+        if (
+          loadedSourceRef.current === source &&
+          curIndexRef.current === index &&
+          stcs[index]
+        ) {
+          setSavedHash({
+            index,
+            hash: md5sum(JSON.stringify(stcs[index])),
+          });
+        }
+        return true;
+      }
+
+      enqueueSnackbar(
+        `${doI18n("pages:core-local-workspace:save_error", i18nRef.current)}: ${response.error?.reason ?? ""} ${response.status}`,
+        { variant: "error" },
+      );
+      return false;
+    } catch (err) {
+      enqueueSnackbar(
+        `${doI18n("pages:core-local-workspace:save_error", i18nRef.current)}: ${err}`,
+        { variant: "error" },
+      );
+      return false;
+    } finally {
+      savingRef.current = false;
+    }
+  }, [debugRef, i18nRef, flushPendingEdits]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      save,
+      getSentences: () => sentencesRef.current,
+      isModified: () => isModifiedRef.current,
+      canSave: () => isLocalProject(loadedSourceRef.current?.localPath),
+    }),
+    [save],
+  );
 
   return (
     <>
       {navigationEnable && (
         <JuxtaEditorTools
           metadata={metadata}
-          modified={modified}
-          setModified={setModified}
-          md5sumScriptureJson={md5sumScriptureJson}
-          setMd5sumScriptureJson={setMd5sumScriptureJson}
-          curIndex={curIndex}
-          sentences={sentences}
+          isModified={isModified}
+          onSave={save}
+          canSave={canSave}
+          showSaveButton={showSaveButton}
           navigation={navigation}
           bcvRef={bcvRef}
           debugRef={debugRef}
@@ -157,7 +333,7 @@ function JuxtaDraftingEditor({
         />
       )}
       {/** If SB does not specify direction then it is set here, otherwise it has already been set per SB in WorkspaceCard */}
-      <Box dir={!sbScriptDirSet ? textDir : undefined}>
+      <Box ref={editorContainerRef} dir={!sbScriptDirSet ? textDir : undefined}>
         {ingredient ? (
           <JuxtaEditable
             metadata={metadata}
@@ -178,6 +354,6 @@ function JuxtaDraftingEditor({
       </Box>
     </>
   );
-}
+});
 
 export default JuxtaDraftingEditor;
