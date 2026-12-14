@@ -10,46 +10,60 @@ import {
 } from "pankosmia-rcl";
 import { enqueueSnackbar } from "notistack";
 
-function BookPicker({ setFirstChapter, disable = false }) {
-  const { bcvRef } = useContext(BcvContext);
+/**
+ * Shows the bcv's book and lets the user pick another one.
+ * It never changes the book by itself: the default book is decided by the navigation.
+ *
+ * bookCodes (optional): the project's books, if the parent already has them (metadata.book_codes).
+ * Without it, they are fetched from the current project's metadata.
+ */
+function BookPicker({ setFirstChapter, disable = false, bookCodes }) {
+  const { bcvRef, systemBcv } = useContext(BcvContext);
   const { debugRef } = useContext(DebugContext);
   const { i18nRef } = useContext(I18nContext);
   const { currentProjectRef } = useContext(CurrentProjectContext);
-  const [contentBooks, setContentBooks] = useState([]);
-  const [currentBook, setCurrentBook] = useState(bcvRef.current.bookCode);
+  const [fetchedBooks, setFetchedBooks] = useState([]);
+
+  const contentBooks = Array.isArray(bookCodes) ? bookCodes : fetchedBooks;
+  // systemBcv is state (re-renders when the bcv changes); bcvRef is the fallback
+  const currentBook = systemBcv?.bookCode ?? bcvRef.current?.bookCode ?? "";
 
   useEffect(() => {
+    if (Array.isArray(bookCodes)) return; // already given by the parent
+    let cancelled = false;
+
     const getProjectBooks = async () => {
-      if (currentProjectRef.current) {
-        const projectPath = `${currentProjectRef.current.source}/${currentProjectRef.current.organization}/${currentProjectRef.current.project}`;
-        const fullMetadataResponse = await getJson(
-          `/api/burrito/metadata/summary/${projectPath}`,
-          debugRef.current,
+      if (!currentProjectRef.current) return;
+      const projectPath = `${currentProjectRef.current.source}/${currentProjectRef.current.organization}/${currentProjectRef.current.project}`;
+      const fullMetadataResponse = await getJson(
+        `/api/burrito/metadata/summary/${projectPath}`,
+        debugRef.current,
+      );
+      if (cancelled) return;
+      if (fullMetadataResponse.ok) {
+        // Only the list: choosing a default book is the navigation's job
+        setFetchedBooks(fullMetadataResponse.json.book_codes ?? []);
+      } else {
+        enqueueSnackbar(
+          `${doI18n("pages:core-contenthandler_juxta:error", i18nRef.current)}: ${fullMetadataResponse.error?.reason ?? ""} ${fullMetadataResponse.status}`,
+          { variant: "error" },
         );
-        if (fullMetadataResponse.ok) {
-          setContentBooks(fullMetadataResponse.json.book_codes);
-          setCurrentBook(fullMetadataResponse.json.book_codes[0]);
-        } else {
-          enqueueSnackbar(
-            `${doI18n("pages:core-contenthandler_juxta:error", i18nRef.current)}: ${fullMetadataResponse.error.reason}  ${fullMetadataResponse.status}`,
-            { variant: "error" },
-          );
-        }
       }
     };
-    getProjectBooks().then();
-  }, [currentProjectRef.current]);
 
-  useEffect(() => {
-    if (currentBook && bcvRef.current.bookCode !== currentBook) {
-      setFirstChapter(
-        currentProjectRef.current,
-        debugRef.current,
-        currentBook,
-        i18nRef,
-      );
-    }
-  }, [currentBook]);
+    getProjectBooks();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentProjectRef.current, bookCodes]);
+
+  // Only a real user choice moves the bcv
+  const handleChange = (event) => {
+    const book = event.target.value;
+    if (!book || book === currentBook) return;
+    setFirstChapter(currentProjectRef.current, debugRef.current, book, i18nRef);
+  };
 
   return (
     <Box sx={{ justifyContent: "space-between" }}>
@@ -61,14 +75,15 @@ function BookPicker({ setFirstChapter, disable = false }) {
           id="book-button"
           size="small"
           select
-          value={bcvRef.current.bookCode}
+          // "" while the bcv's book isn't in the list (avoids MUI's out-of-range warning)
+          value={contentBooks.includes(currentBook) ? currentBook : ""}
+          onChange={handleChange}
         >
-          {contentBooks.map((b, n) => (
+          {contentBooks.map((b) => (
             <MenuItem
               sx={{ maxHeight: "3rem", height: "2rem" }}
               value={b}
-              key={n}
-              onClick={() => setCurrentBook(b)}
+              key={b}
             >
               {doI18n(`scripture:books:${b}`, i18nRef.current)}
             </MenuItem>

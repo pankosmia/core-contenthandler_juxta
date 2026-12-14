@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { getJson } from "pankosmia-lib/http";
-import { Box, Typography } from "@mui/material";
+import { Box, CircularProgress } from "@mui/material";
 import md5sum from "md5";
 import JuxtaEditorTools from "../Navigation/JuxtaEditorTools";
 import JuxtaEditable from "./EditorTools/JuxtaEditable";
@@ -19,6 +19,22 @@ import { doI18n } from "pankosmia-lib/i18n";
 // Only local projects can be written to
 const isLocalProject = (localPath) =>
   !!localPath && localPath.startsWith("_local_/_local_");
+
+function LoadingBox() {
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        width: "100%",
+        minHeight: "150px",
+      }}
+    >
+      <CircularProgress size={40} />
+    </Box>
+  );
+}
 
 /**
  * Ref API (optional):
@@ -54,6 +70,8 @@ const JuxtaDraftingEditor = forwardRef(function JuxtaDraftingEditor(
   // (avoids a "modified" flash while curIndex changes)
   const [savedHash, setSavedHash] = useState({ index: null, hash: null });
   const [ingredient, setIngredient] = useState(null);
+  // true while waiting for a valid book or while it loads
+  const [loadingBook, setLoadingBook] = useState(true);
 
   const [fileName, setFileName] = useState("");
   const [originText, setOriginText] = useState([]);
@@ -205,10 +223,21 @@ const JuxtaDraftingEditor = forwardRef(function JuxtaDraftingEditor(
     : undefined;
   const sbScriptDirSet = sbScriptDir === "ltr" || sbScriptDir === "rtl";
 
+  const bookCodes = Array.isArray(metadata?.book_codes)
+    ? metadata.book_codes
+    : null;
+  // currentBookCode can be a leftover from another project (the provider survives project changes)
+  const bookInProject = !bookCodes || bookCodes.includes(currentBookCode);
+
   // Get whole book content
   useEffect(() => {
-    if (!currentBookCode) return;
+    if (!currentBookCode || !bookInProject) {
+      // Waiting for the navigation to pick a valid book: keep the spinner
+      setLoadingBook(true);
+      return;
+    }
     let cancelled = false;
+    setLoadingBook(true);
 
     const getAllData = async () => {
       setCurIndex(0);
@@ -231,13 +260,15 @@ const JuxtaDraftingEditor = forwardRef(function JuxtaDraftingEditor(
         );
         setIngredient([]);
       }
+      setLoadingBook(false);
     };
 
     getAllData();
     return () => {
       cancelled = true;
     };
-  }, [currentBookCode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentBookCode, metadata?.local_path, bookInProject]);
 
   // Make sure the edit being typed has reached the sentences before reading them
   const flushPendingEdits = useCallback(async () => {
@@ -334,7 +365,7 @@ const JuxtaDraftingEditor = forwardRef(function JuxtaDraftingEditor(
       )}
       {/** If SB does not specify direction then it is set here, otherwise it has already been set per SB in WorkspaceCard */}
       <Box ref={editorContainerRef} dir={!sbScriptDirSet ? textDir : undefined}>
-        {ingredient ? (
+        {ingredient && !loadingBook ? (
           <JuxtaEditable
             metadata={metadata}
             ingredient={ingredient}
@@ -349,7 +380,7 @@ const JuxtaDraftingEditor = forwardRef(function JuxtaDraftingEditor(
             currentBookCode={currentBookCode}
           />
         ) : (
-          <Typography> loading ...</Typography>
+          <LoadingBox />
         )}
       </Box>
     </>

@@ -43,6 +43,30 @@
     "error": {
       "en": "Error happened :",
       "fr": "Une erreur est survenue: "
+    },
+    "sentence_label": {
+      "en": "Sentence",
+      "fr": "Phrase"
+    },
+    "sentence_of": {
+      "en": "of %count%",
+      "fr": "sur %count%"
+    },
+    "sentence_reference": {
+      "en": "(ch:%chapter%, v%start% - %end%)",
+      "fr": "(ch. %chapter%, v. %start% - %end%)"
+    },
+    "sentence_previous": {
+      "en": "Previous sentence",
+      "fr": "Phrase précédente"
+    },
+    "sentence_next": {
+      "en": "Next sentence",
+      "fr": "Phrase suivante"
+    },
+    "book_not_in_project": {
+      "en": "%previous% is not in this project, switched to %next%",
+      "fr": "%previous% n'est pas dans ce projet, passage à %next%"
     }
   }
 }
